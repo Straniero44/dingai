@@ -41,6 +41,8 @@ import {
   DINGTALK_OAPI,
   addEmotionReply,
   recallEmotionReply,
+  createEmotionTracker,
+  type EmotionTracker,
 } from "../utils/utils-legacy.ts";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../sdk/helpers.ts";
 import { 
@@ -1172,6 +1174,7 @@ async function handleDingTalkMessageInternal(
   params: HandleMessageParams,
   prepared: PreparedMessage,
   run: ConversationRun,
+  emotionTracker?: EmotionTracker,
 ): Promise<void> {
   const { accountId, config, data, sessionWebhook, runtime, cfg } = params;
   const { content, sessionContext, agentId: matchedAgentId, sessionKey, agentWorkspaceDir } = prepared;
@@ -1381,9 +1384,13 @@ async function handleDingTalkMessageInternal(
   if (run.controller.signal.aborted) return;
 
   // ===== 贴处理中表情 =====
-  addEmotionReply(config, data, log).catch(err => {
-    log?.warn?.(`贴表情失败: ${err.message}`);
-  });
+  if (emotionTracker) {
+    emotionTracker.start();
+  } else {
+    addEmotionReply(config, data, log).catch(err => {
+      log?.warn?.(`贴表情失败: ${err.message}`);
+    });
+  }
 
   // ===== 异步模式：立即回执 + 后台执行 + 主动推送结果 =====
   const asyncMode = config.asyncMode === true;
@@ -1492,6 +1499,7 @@ async function handleDingTalkMessageInternal(
             aliases: [...messageIds ?? [], cardInstanceId, messageId].filter((id): id is string => Boolean(id)) },
         );
       },
+      onToolActivity: (toolName) => emotionTracker?.onTool(toolName),
       messageCreateTimeMs: Date.now(),
       sessionWebhook: data.sessionWebhook,
       asyncMode,
@@ -1744,6 +1752,7 @@ async function dispatchConversation(params: HandleMessageParams, prepared: Prepa
   }
   if (control) return dispatchControl(params, prepared, control);
   const run = conversationRuns.begin({ accountId, sessionKey: prepared.sessionKey, senderId });
+  const emotionTracker = createEmotionTracker(config, data, params.log, config.dynamicEmotionEnabled === true);
   const trustedToolSessionKeys = data.conversationType === '1' && params.cfg.session?.dmScope === 'main'
     ? [getDingtalkRuntime().channel.routing.buildAgentSessionKey({
       agentId: prepared.agentId, channel: 'dingtalk-connector', accountId,
@@ -1776,10 +1785,10 @@ async function dispatchConversation(params: HandleMessageParams, prepared: Prepa
         await dispatchConversation(next, { ...checked, agentId: prepared.agentId, sessionKey: prepared.sessionKey,
           agentWorkspaceDir: prepared.agentWorkspaceDir, replyAgentLabel: prepared.replyAgentLabel });
       },
-    }, () => handleDingTalkMessageInternal(params, prepared, run));
+    }, () => handleDingTalkMessageInternal(params, prepared, run, emotionTracker));
   } finally {
     conversationRuns.finish(run);
-    try { await recallEmotionReply(config, data, params.log); }
+    try { await emotionTracker.finish(); }
     catch { params.log?.warn?.('撤回处理中表情失败'); }
   }
 }

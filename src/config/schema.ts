@@ -90,6 +90,8 @@ const DingtalkSharedConfigShape = {
   groupSessionScope: GroupSessionScopeSchema,
   asyncMode: z.boolean().optional(),
   ackText: z.string().optional(),
+  /** 是否开启动态消息表情标记（false=原版固定 🤔思考中；true=随当前工具自动切换固定状态表情） */
+  dynamicEmotionEnabled: z.boolean().optional(),
   /** 是否在收到消息时提前发送空 AI Card 加载气泡并在空回复时收口（默认 false：延迟建卡 + 空回复静默） */
   emptyCardEnabled: z.boolean().optional(),
   /** 当 emptyCardEnabled=true 且本轮最终无文本回复时，卡片收口展示的自定义最终内容 */

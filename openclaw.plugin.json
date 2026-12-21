@@ -260,6 +260,9 @@
           "ackText": {
             "type": "string"
           },
+          "dynamicEmotionEnabled": {
+            "type": "boolean"
+          },
           "emptyCardEnabled": {
             "type": "boolean"
           },
@@ -525,6 +528,9 @@
                 },
                 "ackText": {
                   "type": "string"
+                },
+                "dynamicEmotionEnabled": {
+                  "type": "boolean"
                 },
                 "emptyCardEnabled": {
                   "type": "boolean"

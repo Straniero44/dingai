@@ -394,9 +394,14 @@ export function buildMediaSystemPrompt(): string {
 // ============ 消息表情回复 ============
 
 /**
- * 在用户消息上贴 🤔思考中 表情，表示正在处理
+ * 在用户消息上贴文字表情，表示正在处理（默认 🤔思考中）
  */
-export async function addEmotionReply(config: DingtalkConfig, data: any, log?: any): Promise<void> {
+export async function addEmotionReply(
+  config: DingtalkConfig,
+  data: any,
+  log?: any,
+  emotionText: string = '🤔思考中',
+): Promise<void> {
   if (!data.msgId || !data.conversationId) return;
   try {
     const token = await getAccessToken(config);
@@ -406,27 +411,32 @@ export async function addEmotionReply(config: DingtalkConfig, data: any, log?: a
       openMsgId: data.msgId,
       openConversationId: data.conversationId,
       emotionType: 2,
-      emotionName: '🤔思考中',
+      emotionName: emotionText,
       textEmotion: {
         emotionId: '2659900',
-        emotionName: '🤔思考中',
-        text: '🤔思考中',
+        emotionName: emotionText,
+        text: emotionText,
         backgroundId: 'im_bg_1',
       },
     }, {
       headers: { 'x-acs-dingtalk-access-token': token, 'Content-Type': 'application/json' },
       timeout: 5_000,
     });
-    log?.info?.(`[DingTalk][Emotion] 贴表情成功: msgId=${data.msgId}`);
+    log?.info?.(`[DingTalk][Emotion] 贴表情成功 (${emotionText}): msgId=${data.msgId}`);
   } catch (err: any) {
     log?.warn?.(`[DingTalk][Emotion] 贴表情失败（不影响主流程）: ${err.message}`);
   }
 }
 
 /**
- * 撤回用户消息上的 🤔思考中 表情
+ * 撤回用户消息上的文字表情（默认 🤔思考中）
  */
-export async function recallEmotionReply(config: DingtalkConfig, data: any, log?: any): Promise<void> {
+export async function recallEmotionReply(
+  config: DingtalkConfig,
+  data: any,
+  log?: any,
+  emotionText: string = '🤔思考中',
+): Promise<void> {
   if (!data.msgId || !data.conversationId) return;
   try {
     const token = await getAccessToken(config);
@@ -436,19 +446,135 @@ export async function recallEmotionReply(config: DingtalkConfig, data: any, log?
       openMsgId: data.msgId,
       openConversationId: data.conversationId,
       emotionType: 2,
-      emotionName: '🤔思考中',
+      emotionName: emotionText,
       textEmotion: {
         emotionId: '2659900',
-        emotionName: '🤔思考中',
-        text: '🤔思考中',
+        emotionName: emotionText,
+        text: emotionText,
         backgroundId: 'im_bg_1',
       },
     }, {
       headers: { 'x-acs-dingtalk-access-token': token, 'Content-Type': 'application/json' },
       timeout: 5_000,
     });
-    log?.info?.(`[DingTalk][Emotion] 撤回表情成功: msgId=${data.msgId}`);
+    log?.info?.(`[DingTalk][Emotion] 撤回表情成功 (${emotionText}): msgId=${data.msgId}`);
   } catch (err: any) {
     log?.warn?.(`[DingTalk][Emotion] 撤回表情失败（不影响主流程）: ${err.message}`);
   }
+}
+
+const INSTANT_IGNORED_TOOLS = new Set([
+  'read',
+  'write',
+  'edit',
+  'apply_patch',
+  'sessions_list',
+  'sessions_history',
+  'memory_search',
+  'memory_get',
+  'list_dir',
+  'glob',
+  'grep',
+  'find_by_name',
+]);
+
+function mapToolNameToDynamicEmotion(rawToolName?: string): string | null {
+  const name = String(rawToolName || '').trim().toLowerCase();
+  if (!name || INSTANT_IGNORED_TOOLS.has(name)) return null;
+  if (
+    name === 'image_generate' ||
+    name === 'generate_image' ||
+    name === 'text_to_image' ||
+    name === 'imagen' ||
+    name === 'draw_image' ||
+    /(?:image.*gen|gen.*image|draw.*image)/i.test(name)
+  ) {
+    return '📸私拍中';
+  }
+  if (name === 'tts' || /\btts\b|speech|voice/i.test(name)) {
+    return '💋耳语中';
+  }
+  if (name === 'sessions_send') {
+    return '💞换人中';
+  }
+  if (name === 'message') {
+    return '✉️落笔中';
+  }
+  return '💗调情中';
+}
+
+export interface EmotionTracker {
+  start(): void;
+  onTool(toolName?: string): void;
+  finish(): Promise<void>;
+}
+
+/**
+ * 按单轮会话追踪用户消息上的文字表情标记：
+ * - dynamicEnabled=false：原版固定 `🤔思考中`，结束时撤回。
+ * - dynamicEnabled=true：初始 `🌙酝酿中`，随工具调用实时切换（生图 `📸私拍中` / 语音 `💋耳语中` / 接力 `💞换人中` / 发消息 `✉️落笔中` / 通用其他 `💗调情中`），结束时撤回当前标记。
+ */
+export function createEmotionTracker(
+  config: DingtalkConfig,
+  data: any,
+  log: any,
+  dynamicEnabled: boolean,
+): EmotionTracker {
+  let started = false;
+  let finished = false;
+  let currentEmotion: string | null = null;
+  let lastSwitchAt = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const THROTTLE_MS = 1200;
+
+  const enqueue = (fn: () => Promise<void>) => {
+    queue = queue.catch(() => {}).then(fn);
+    return queue;
+  };
+
+  return {
+    start() {
+      if (started || finished) return;
+      started = true;
+      const initial = dynamicEnabled ? '🌙酝酿中' : '🤔思考中';
+      void enqueue(async () => {
+        if (finished) return;
+        currentEmotion = initial;
+        lastSwitchAt = Date.now();
+        await addEmotionReply(config, data, log, initial);
+      });
+    },
+    onTool(toolName?: string) {
+      if (!dynamicEnabled || !started || finished) return;
+      const next = mapToolNameToDynamicEmotion(toolName);
+      if (!next || next === currentEmotion) return;
+      const now = Date.now();
+      if (now - lastSwitchAt < THROTTLE_MS) return;
+      lastSwitchAt = now;
+      void enqueue(async () => {
+        if (finished || next === currentEmotion) return;
+        const prev = currentEmotion;
+        currentEmotion = next;
+        if (prev) {
+          await recallEmotionReply(config, data, log, prev);
+        }
+        if (finished) {
+          currentEmotion = null;
+          return;
+        }
+        await addEmotionReply(config, data, log, next);
+      });
+    },
+    async finish() {
+      if (finished) return;
+      finished = true;
+      await enqueue(async () => {
+        const toRecall = currentEmotion;
+        currentEmotion = null;
+        if (toRecall) {
+          await recallEmotionReply(config, data, log, toRecall);
+        }
+      });
+    },
+  };
 }

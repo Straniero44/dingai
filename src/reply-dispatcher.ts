@@ -75,6 +75,7 @@ export type CreateDingtalkReplyDispatcherParams = {
   replyAgentLabel?: string;
   onCardCreated?: (card: { cardInstanceId: string }) => void | Promise<void>;
   onFinalReply?: (reply: { text: string; messageId?: string; cardInstanceId?: string; messageIds?: string[] }) => void | Promise<void>;
+  onToolActivity?: (toolName?: string) => void;
 };
 
 type ActiveReply = {
@@ -949,10 +950,16 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
         if (context.model) cardDraft.setModel(context.model);
       },
       onAgentRunStart: (runId: string) => { hostRunId = runId; if (activeReply && !params.runId) activeReply.runId = runId; },
+      onToolStart: async (payload: { itemId?: string; toolCallId?: string; name?: string; phase?: string; status?: string }) => {
+        if (!stopped) params.onToolActivity?.(payload?.name);
+        if (isV2) await renderToolProgress(payload);
+      },
+      onItemEvent: async (payload: { itemId?: string; toolCallId?: string; name?: string; phase?: string; status?: string }) => {
+        if (!stopped && payload?.name) params.onToolActivity?.(payload.name);
+        if (isV2) await renderToolProgress(payload);
+      },
       ...(isV2 && {
         onAssistantMessageStart: () => { if (!stopped) { frameVersion += 1; cardDraft.beginAnswer(); } },
-        onToolStart: renderToolProgress,
-        onItemEvent: renderToolProgress,
       }),
       ...(streamingEnabled && {
         onPartialReply: async (payload: ReplyPayload) => {
@@ -1039,6 +1046,7 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
         cwd?: string;
       }) => {
         if (stopped || streamingSealed) return;
+        params.onToolActivity?.(payload.name || payload.title || "command");
         if (isV2) cardDraft.tool(payload.toolCallId || payload.itemId || payload.name || "command", payload.name || "命令", payload.phase === "end" && payload.exitCode ? "failed" : payload.phase);
         // 命令仍在执行说明本轮存活：刷新卡片守护计时，避免长任务被误判为挂死
         if (watchdogCard) armCardWatchdog();
