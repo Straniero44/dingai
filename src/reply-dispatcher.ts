@@ -950,6 +950,8 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
         if (context.model) cardDraft.setModel(context.model);
       },
       onAgentRunStart: (runId: string) => { hostRunId = runId; if (activeReply && !params.runId) activeReply.runId = runId; },
+      // Ensure OpenClaw still delivers onToolStart callbacks when tool progress summaries are hidden in chat channels
+      allowToolLifecycleWhenProgressHidden: true,
       onToolStart: async (payload: { itemId?: string; toolCallId?: string; name?: string; phase?: string; status?: string }) => {
         if (!stopped) params.onToolActivity?.(payload?.name);
         if (isV2) await renderToolProgress(payload);
