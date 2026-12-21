@@ -802,6 +802,10 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
             }
             return;
           }
+          if (!emptyCardSettings.enabled && !currentCardTarget) {
+            log.info(`[DingTalk][deliver] block 消息，emptyCardEnabled=false 且无活跃卡片，静默跳过避免残留空卡`);
+            return;
+          }
           log.info(`[DingTalk][deliver] block 消息，追加到流式 AI Card，文本长度=${text.length}`);
           // 确保 AI Card 已创建（startStreaming 内部会复用已有的 cardCreationPromise）
           await startStreaming();
@@ -968,7 +972,7 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
         if (stopped || streamingSealed) return;
         log.info(`[DingTalk][onPartialReply] 被调用，payload.text=${payload.text ? payload.text.length : 'null'}`);
         log.debug(`[DingTalk][onPartialReply] textLength=${payload.text?.length ?? 0}`);
-        if (!payload.text) {
+        if (!payload.text || !payload.text.trim()) {
           log.debug(`[DingTalk][onPartialReply] 空文本，跳过`);
           return;
         }
