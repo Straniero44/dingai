@@ -18,6 +18,101 @@
 
 ---
 
+## `nsfw` 分支改动说明（对比官方原版 `v0.8.27`）
+
+本分支基于官方 [`@dingtalk-real-ai/dingtalk-connector`](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.27`（`main` 分支）进行二次开发，主要面向多 Bot 群聊接力（如 `message` 工具显式投递）、语音消息以及状态交互体验优化。除下述 4 项改动外，其余代码与原版 `v0.8.27` 保持一致。
+
+### 改动对比总览
+
+| 模块 | 官方原版（`v0.8.27`） | `nsfw` 分支 | 涉及文件 |
+|------|------------------------|-------------|----------|
+| **1. 群聊多 Bot 伪随机排序** | 无被 `@` 机器人列表注入，多 Bot 场景下各 Agent 难以获知统一发言顺序 | 群聊存在 `atUsers` 时注入 `[DingTalk Mentioned Bots]` 提示，并使用 FNV-1a 按消息元数据确定性伪随机排序，保证不同消息顺序随机、同一条消息下所有被 `@` 机器人看到完全一致的顺序 | `src/core/message-handler.ts` |
+| **2. 音频发送为原生语音气泡** | 音频媒体统一走 `sendFileProactive`，以普通文件形式发送 | 使用 `ffprobe` 读取真实时长（失败回退 `5000ms`），非 `.ogg`/`.amr` 音频自动通过 `ffmpeg`（`libopus` 单声道 `24kHz/32k`）转码为临时 `.ogg`（上传后自动清理），改用 `sendAudioProactive` 发送钉钉原生语音条（`sampleAudio`） | `src/services/messaging.ts` |
+| **3. 空 AI Card / 空回复兜底可开关 + 自定义文案** | 收到消息后默认提前创建空 AI Card；当 Agent 仅用 `message` 工具显式回复导致最终文本为空时，会输出固定兜底提示（群聊：`ℹ️ 暂未收到模型回复内容...`，私聊：`好的 👌 有其他问题随时找我`） | 新增 `emptyCardEnabled`、`emptyCardText`、`emptyCardByAgent` 配置项。默认关闭空卡（延迟建卡 + 空回复静默，不弹出报错/兜底气泡）；开启后可按账号或 `agentId` 自定义空卡收口文案，未填写则沿用原版内置兜底文案 | `src/config/schema.ts`<br>`openclaw.plugin.json`<br>`src/utils/empty-reply.ts`<br>`src/reply-dispatcher.ts`<br>`src/core/message-handler.ts` |
+| **4. 动态消息表情标记** | 处理中固定在用户消息上贴 `🤔思考中`，结束后撤回 | 新增 `dynamicEmotionEnabled`（默认 `false`）。关闭时与原版完全一致；开启后根据当前工具调用实时切换固定状态表情，任务完成后自动撤回当前表情 | `src/config/schema.ts`<br>`openclaw.plugin.json`<br>`src/utils/utils-legacy.ts`<br>`src/reply-dispatcher.ts`<br>`src/core/message-handler.ts` |
+
+### 各项改动详情
+
+#### 1. 群聊多 Bot 确定性伪随机排序
+- 当群聊消息包含 `atUsers` 时，插件根据 `channels["dingtalk-connector"].accounts[*].chatbotUserId` 识别本次被 `@` 的机器人账号（支持 `accountId(name)` 格式），在上下文末尾追加：
+  ```text
+  [DingTalk Mentioned Bots] current=<当前机器人>; all=[...]; others=[...]
+  ```
+- `all` 列表使用 `${createAt}:${senderStaffId}:${userContent}` 作为种子做 FNV-1a 哈希排序：不同消息顺序自然随机，同一消息内所有被 `@` 的机器人计算出的顺序严格一致。
+
+#### 2. 钉钉原生语音气泡（`sampleAudio`）
+- 发送 `mediaType === "voice"` 的音频时：
+  1. 调用 `ffprobe` 获取音频实际毫秒时长（最低 `1000ms`，异常回退 `5000ms`）。
+  2. 若源文件扩展名不是 `.ogg` / `.amr`（如 `.mp3`、`.wav`、`.m4a`），调用 `ffmpeg` 转码为临时 `.ogg`（Opus 编码、单声道、24kHz、32kbps），上传完成后在 `finally` 中自动删除临时文件。
+  3. 通过 `sendAudioProactive` 发送原生语音条而非普通文件消息。
+- 依赖宿主机已安装 `ffmpeg` / `ffprobe`（支持自动检测 `/opt/homebrew/bin/` 与 `PATH`）；若转码失败则自动回退原文件上传。
+
+#### 3. 空 AI Card 与空回复兜底控制
+新增 3 个配置项（均支持在渠道顶层与 `accounts.<accountId>` 下配置）：
+- `emptyCardEnabled`（`boolean`，默认 `false`）：
+  - `false`：不在 `onReplyStart` / 工具进度 / 空白分片阶段提前创建空 AI Card；仅在真正产生非空模型文本时延迟建卡。若本轮最终无文本输出（如全部通过 `message` 工具主动发送、或异步模式空回复），静默结束且不发送群聊/私聊兜底提示。
+  - `true`：保持提前创建 AI Card 加载气泡的行为；本轮最终无文本输出时，使用 `emptyCardText`（未设置则回退原版内置兜底文案）完成卡片收口。
+- `emptyCardText`（`string`，可选）：当 `emptyCardEnabled: true` 且最终回复为空时展示的自定义文案。
+- `emptyCardByAgent`（`Record<agentId, { enabled?: boolean; text?: string }>`，可选）：按 `agentId` 粒度覆盖上述两项，适合多 Agent 共享账号或按角色区分收口样式。
+- **生效优先级**：`emptyCardByAgent[agentId]` > `accounts[accountId]` > 渠道顶层配置 > 默认值（`enabled: false`，文案为原版内置兜底）。
+
+#### 4. 动态消息表情标记（`dynamicEmotionEnabled`）
+- `dynamicEmotionEnabled`（`boolean`，默认 `false`，支持渠道顶层与 `accounts.<accountId>`）：
+  - `false`：保持原版行为（固定 `🤔思考中`，结束时撤回）。
+  - `true`：通过 `onToolStart`（启用 `allowToolLifecycleWhenProgressHidden: true`，即使隐藏工具进度摘要仍可触发）、`onItemEvent` 与 `onCommandOutput` 监听工具活动，按以下固定映射实时切换表情：
+
+| 阶段 / 工具类型 | 触发条件 | 显示表情 |
+|-----------------|----------|----------|
+| 初始思考中 | 收到消息开始处理 | `🌙酝酿中` |
+| 生图工具 | `image_generate` / `generate_image` / `text_to_image` / `imagen` / `draw_image` 等匹配生图名称 | `📸私拍中` |
+| 语音工具 | `tts` 或名称匹配 `tts` / `speech` / `voice` | `💋耳语中` |
+| 接力工具 | `sessions_send` | `💞换人中` |
+| 主动发消息 | `message` | `✉️落笔中` |
+| 通用其他工具 | 除上述与忽略列表外的其余工具 | `💗调情中` |
+
+- **防抖与防闪烁机制**：
+  - 忽略瞬时读写/查询类工具（`read`、`write`、`edit`、`apply_patch`、`sessions_list`、`sessions_history`、`memory_search`、`memory_get`、`list_dir`、`glob`、`grep`、`find_by_name`），避免高频闪烁。
+  - 切换操作采用串行队列 + `1200ms` 节流，记录当前展示的表情并在 `finally` 中准确撤回。
+
+### 配置示例（`openclaw.json`）
+
+```json5
+{
+  "channels": {
+    "dingtalk-connector": {
+      "dynamicEmotionEnabled": true,
+      "emptyCardEnabled": false,
+      "accounts": {
+        "bot-a": {
+          "emptyCardEnabled": true,
+          "emptyCardText": "✨",
+          "dynamicEmotionEnabled": true
+        },
+        "bot-b": {
+          "emptyCardEnabled": true,
+          "emptyCardText": "已处理",
+          "dynamicEmotionEnabled": true
+        }
+      },
+      "emptyCardByAgent": {
+        "agent-example": {
+          "enabled": false
+        }
+      }
+    }
+  }
+}
+```
+
+### 本地构建
+
+```bash
+npm install --ignore-scripts
+npm run build
+```
+
+---
+
 ## 特性
 
 本插件为 OpenClaw 提供全面的钉钉集成能力：
