@@ -55,6 +55,7 @@ import { normalizeSlashCommand } from "../utils/session.ts";
 import {
   pickEmptyReplyFallbackText,
   emptyGroupReplyLogHint,
+  resolveEmptyCardSettings,
 } from "../utils/empty-reply.ts";
 import { getDingtalkRuntime } from "../runtime.ts";
 import { dingtalkHttp } from '../utils/http-client.ts';
@@ -1626,17 +1627,15 @@ async function handleDingTalkMessageInternal(
           );
         }
 
-        // ✅ 异步模式下 final 文本为空时的兜底
-        // 群聊场景下，常见根因是 OpenClaw `messages.groupChat.visibleReplies` 未设为 "automatic"
-        // （详见 src/utils/empty-reply.ts），给运维一份可操作的指引；
-        // 单聊则用口语化确认语兜底，避免被用户误判为报错。
+        // 异步模式下 final 文本为空时，按 Agent 级 emptyCardEnabled / emptyCardText 决定静默跳过或发自定义文案
         let textToSend = finalText.trim();
         if (!textToSend) {
-          const isGroup = !isDirect;
-          textToSend = pickEmptyReplyFallbackText(isGroup);
-          if (isGroup) {
-            log?.warn?.(`[DingTalk][asyncMode] ${emptyGroupReplyLogHint()}`);
+          const emptyCard = resolveEmptyCardSettings(config, matchedAgentId, !isDirect);
+          if (!emptyCard.enabled) {
+            log?.info?.(`[DingTalk][asyncMode] final 文本为空且 emptyCardEnabled=false，静默跳过 (agentId=${matchedAgentId}, isGroup=${!isDirect})`);
+            return;
           }
+          textToSend = emptyCard.text;
         }
         if (prepared.replyAgentLabel) textToSend = `**${prepared.replyAgentLabel}**\n\n${textToSend}`;
         const title =

@@ -260,6 +260,27 @@
           "ackText": {
             "type": "string"
           },
+          "emptyCardEnabled": {
+            "type": "boolean"
+          },
+          "emptyCardText": {
+            "type": "string"
+          },
+          "emptyCardByAgent": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
           "endpoint": {
             "type": "string"
           },
@@ -504,6 +525,27 @@
                 },
                 "ackText": {
                   "type": "string"
+                },
+                "emptyCardEnabled": {
+                  "type": "boolean"
+                },
+                "emptyCardText": {
+                  "type": "string"
+                },
+                "emptyCardByAgent": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
                 },
                 "endpoint": {
                   "type": "string"

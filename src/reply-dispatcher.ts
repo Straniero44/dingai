@@ -52,8 +52,7 @@ import {
 } from "./services/media/index.ts";
 import {
   pickEmptyReplyFallbackText,
-  emptyGroupReplyLogHint,
-  groupChatLacksVisibleRepliesAutomatic,
+  resolveEmptyCardSettings,
 } from "./utils/empty-reply.ts";
 
 
@@ -246,6 +245,8 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
 
   // 流式 AI Card 支持（text/markdown 模式强制禁用流式）
   const streamingEnabled = !isTextMode && (account.config as any)?.streaming !== false;
+  // 按 Agent 级配置控制是否提前发空 AI Card 及空回复时的自定义收口文案
+  const emptyCardSettings = resolveEmptyCardSettings(account.config, agentId, !isDirect);
   // 用 Promise 保存 AI Card 的创建过程，避免 final 消息到达时轮询等待
   let cardCreationPromise: Promise<void> | null = null;
   // 回合 settle（onIdle）后置 true。openclaw 2026.5.x+ 存在 settle 之后仍会送达的
@@ -323,7 +324,7 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
     if (currentCardTarget === (staleCard as any)) {
       currentCardTarget = null;
     }
-    const timeoutText = accumulatedText.trim() || pickEmptyReplyFallbackText(!isDirect);
+    const timeoutText = accumulatedText.trim() || emptyCardSettings.text;
     log.warn(
       `[DingTalk][cardWatchdog] 卡片超过 ${CARD_WATCHDOG_TIMEOUT_MS / 60000} 分钟未收口（settle 未到达），强制结束以避免永久转圈`,
     );
@@ -483,11 +484,8 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
       // 详见 src/utils/empty-reply.ts。
       if (!finalText.trim()) {
         const isGroup = !isDirect;
-        finalText = labelReply(pickEmptyReplyFallbackText(isGroup));
-        log.info(`[DingTalk][closeStreaming] 累积文本为空，使用默认提示文案 (isGroup=${isGroup})`);
-        if (isGroup) {
-          log.warn?.(`[DingTalk][closeStreaming] ${emptyGroupReplyLogHint()}`);
-        }
+        finalText = labelReply(emptyCardSettings.text);
+        log.info(`[DingTalk][closeStreaming] 累积文本为空，使用空卡片最终文案 (agentId=${agentId}, isGroup=${isGroup})`);
       }
       
       if (stopped) {
@@ -664,7 +662,9 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
   const renderToolProgress = async (payload: { itemId?: string; toolCallId?: string; name?: string; phase?: string; status?: string }) => {
     if (stopped || streamingSealed) return;
     cardDraft.tool(payload.toolCallId || payload.itemId || payload.name || "tool", payload.name || "工具", payload.status || payload.phase);
-    await startStreaming();
+    if (emptyCardSettings.enabled) {
+      await startStreaming();
+    }
     if (currentCardTarget && !stopped && !streamingSealed) {
       try {
         await streamAICard(currentCardTarget as unknown as AICardInstance, "", false, account.config as DingtalkConfig, log, cardDraft.presentation());
@@ -673,64 +673,11 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
   };
 
   /**
-   * 群聊且 OpenClaw 未配置 `messages.groupChat.visibleReplies=automatic` 时，
-   * 若本轮结束时仍没有任何用户可见输出（上游可能未调用空 final 的 deliver），
-   * 补发与空 final 一致的配置指引，避免只有「思考中」却无声。
+   * 静默模式：当 Agent 通过 message 工具显式投递或输出 NO_REPLY 时，
+   * 不再补发群聊 visibleReplies 配置指引，避免在聊天框留下多余提示。
    */
   const maybeSendGroupVisibleRepliesIdleNudge = async () => {
-    if (isDirect || stopped) return;
-    if (!groupChatLacksVisibleRepliesAutomatic(cfg)) return;
-    if (asyncMode) return;
-    if (outboundUserVisibleThisTurn) return;
-    if (idleConfigNudgeSent) return;
-    idleConfigNudgeSent = true;
-    log.info(
-      `[DingTalk][idleNudge] 本轮无用户可见回复且群聊未启用 visibleReplies=automatic，发送配置指引`,
-    );
-    try {
-      const text = pickEmptyReplyFallbackText(true);
-      log.warn(`[DingTalk][idleNudge] ${emptyGroupReplyLogHint()}`);
-      for (const chunk of core.channel.text.chunkTextWithMode(
-        text,
-        textChunkLimit,
-        chunkMode,
-      )) {
-        if (isTextMode) {
-          if (groupReplyMode === 'markdown') {
-            await sendMarkdownMessage(
-              account.config as DingtalkConfig,
-              sessionWebhook,
-              chunk.split('\n')[0]?.replace(/^[#*\s\->]+/, '').slice(0, 20) || 'Message',
-              chunk,
-              { cfg, detectBareAliases: true },
-            );
-          } else {
-            await sendTextMessage(
-              account.config as DingtalkConfig,
-              sessionWebhook,
-              chunk,
-              { cfg, detectBareAliases: true },
-            );
-          }
-        } else {
-          await sendMessage(
-            account.config as DingtalkConfig,
-            sessionWebhook,
-            chunk,
-            {
-              useMarkdown: true,
-              log: params.runtime.log,
-              cfg,
-              detectBareAliases: true,
-            },
-          );
-        }
-      }
-      outboundUserVisibleThisTurn = true;
-      log.info(`[DingTalk][idleNudge] ✅ 配置指引已发送`);
-    } catch (e: any) {
-      log.error(`[DingTalk][idleNudge] 发送失败: ${e?.message || e}`);
-    }
+    return;
   };
 
   const delayDefaults = cfg.agents?.defaults?.humanDelay;
@@ -744,15 +691,12 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
       } : undefined,
       onReplyStart: () => {
         if (stopped) return;
-        log.info(`[DingTalk][onReplyStart] 开始回复，流式 enabled=${streamingEnabled}`);
+        log.info(`[DingTalk][onReplyStart] 开始回复，streaming=${streamingEnabled}, emptyCardEnabled=${emptyCardSettings.enabled}`);
         // 每次 onReplyStart 都是全新的回复周期，清空去重集合
         deliveredFinalTexts.clear();
         outboundUserVisibleThisTurn = false;
         idleConfigNudgeSent = false;
-        if (streamingEnabled) {
-          // fire-and-forget：提前创建 AI Card，onPartialReply 会等待创建完成。
-          // 加 .catch() 防止 IIFE early-return 路径（preCreatedCard 里
-          // armCardWatchdog 等）抛出时成为 unhandledRejection。
+        if (streamingEnabled && emptyCardSettings.enabled) {
           void startStreaming().catch(err =>
             log.error(`[DingTalk][onReplyStart] startStreaming error: ${err?.message || err}`)
           );
@@ -795,16 +739,13 @@ export function createDingtalkReplyDispatcher(params: CreateDingtalkReplyDispatc
         const skipTextForDuplicateFinal =
           info?.kind === "final" && hasText && deliveredFinalTexts.has(text);
         
-        // ✅ 如果是 final 响应且没有文本，使用默认提示文案
-        // 群聊空 final 常由 OpenClaw `messages.groupChat.visibleReplies !== "automatic"`
-        // 触发，群聊场景给一句可操作的修复指引；单聊保持原文案。
         if (info?.kind === "final" && !hasText) {
-          const isGroup = !isDirect;
-          text = labelReply(pickEmptyReplyFallbackText(isGroup));
-          log.info(`[DingTalk][deliver] final 响应无文本，使用默认提示文案 (isGroup=${isGroup})`);
-          if (isGroup) {
-            log.warn?.(`[DingTalk][deliver] ${emptyGroupReplyLogHint()}`);
+          if (!emptyCardSettings.enabled) {
+            log.info(`[DingTalk][deliver] final 响应无文本且 emptyCardEnabled=false，静默跳过 (agentId=${agentId}, isGroup=${!isDirect})`);
+            return;
           }
+          text = labelReply(emptyCardSettings.text);
+          log.info(`[DingTalk][deliver] final 响应无文本，使用配置的空卡片最终文案 (agentId=${agentId}, isGroup=${!isDirect})`);
         }
         
         const shouldDeliverText = Boolean(text.trim()) && !skipTextForDuplicateFinal;

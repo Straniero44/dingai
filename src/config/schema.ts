@@ -90,6 +90,22 @@ const DingtalkSharedConfigShape = {
   groupSessionScope: GroupSessionScopeSchema,
   asyncMode: z.boolean().optional(),
   ackText: z.string().optional(),
+  /** 是否在收到消息时提前发送空 AI Card 加载气泡并在空回复时收口（默认 false：延迟建卡 + 空回复静默） */
+  emptyCardEnabled: z.boolean().optional(),
+  /** 当 emptyCardEnabled=true 且本轮最终无文本回复时，卡片收口展示的自定义最终内容 */
+  emptyCardText: z.string().optional(),
+  /** 按 agentId 粒度覆盖 emptyCardEnabled / emptyCardText（适合多 Agent 共享账号或按 Agent 差异化配置） */
+  emptyCardByAgent: z
+    .record(
+      z.string(),
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          text: z.string().optional(),
+        })
+        .strict(),
+    )
+    .optional(),
   endpoint: z.string().optional(), // DWClient gateway endpoint
   debug: z.boolean().optional(), // DWClient debug mode
   enableMediaUpload: z.boolean().optional(),

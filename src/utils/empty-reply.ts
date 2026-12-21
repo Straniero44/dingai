@@ -67,6 +67,45 @@ export function groupChatLacksVisibleRepliesAutomatic(cfg: any): boolean {
   return cfg?.messages?.groupChat?.visibleReplies !== 'automatic';
 }
 
+export interface EmptyCardAgentOverride {
+  enabled?: boolean;
+  text?: string;
+}
+
+/**
+ * 解析当前 Agent 的「空卡片 / 空回复兜底」策略（支持按 agentId 覆盖，其次按账号，最后按渠道全局默认）。
+ *
+ * - `enabled=false`（默认）：不提前创建空 AI Card，空回复静默结束（仅靠消息表情标记指示状态）。
+ * - `enabled=true`：提前创建 AI Card 加载气泡；若本轮最终无文本输出，使用 `text`（或默认兜底文案）收口。
+ */
+export function resolveEmptyCardSettings(
+  config: any,
+  agentId: string | undefined,
+  isGroup: boolean,
+): { enabled: boolean; text: string } {
+  const byAgent = config?.emptyCardByAgent;
+  const agentOverride: EmptyCardAgentOverride | undefined =
+    byAgent && typeof byAgent === 'object' && agentId
+      ? byAgent[agentId]
+      : undefined;
+  const enabled =
+    typeof agentOverride?.enabled === 'boolean'
+      ? agentOverride.enabled
+      : typeof config?.emptyCardEnabled === 'boolean'
+        ? config.emptyCardEnabled
+        : false;
+  const customText =
+    typeof agentOverride?.text === 'string' && agentOverride.text.trim()
+      ? agentOverride.text
+      : typeof config?.emptyCardText === 'string' && config.emptyCardText.trim()
+        ? config.emptyCardText
+        : '';
+  return {
+    enabled,
+    text: customText || pickEmptyReplyFallbackText(isGroup),
+  };
+}
+
 export const __testables = {
   DIRECT_FALLBACK_TEXT,
   GROUP_FALLBACK_TEXT,
