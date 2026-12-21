@@ -1506,6 +1506,44 @@ async function handleDingTalkMessageInternal(
         : botIdentityHint;
     }
 
+    // ===== 注入群聊被 @ 机器人列表（按消息确定性伪随机排序，多 Bot 视角一致） =====
+    if (!isDirect && Array.isArray(data.atUsers) && data.atUsers.length > 0) {
+      const accountsCfg: Record<string, any> = (cfg as any)?.channels?.["dingtalk-connector"]?.accounts ?? {};
+      const idToAccount = new Map<string, string>();
+      for (const [accId, acc] of Object.entries(accountsCfg)) {
+        const uid = acc?.chatbotUserId?.trim?.();
+        if (uid) idToAccount.set(uid, acc?.name ? `${accId}(${acc.name})` : accId);
+      }
+      const selfUid = data.chatbotUserId?.trim?.();
+      const selfLabel = (selfUid && idToAccount.get(selfUid)) || accountId;
+      if (selfUid && !idToAccount.has(selfUid)) idToAccount.set(selfUid, selfLabel);
+      const seenUids = new Set<string>();
+      const mentionedBots: string[] = [];
+      for (const u of data.atUsers) {
+        const uid = u?.dingtalkId?.trim?.();
+        if (!uid || seenUids.has(uid)) continue;
+        if (idToAccount.has(uid) || !u?.staffId) {
+          seenUids.add(uid);
+          mentionedBots.push(idToAccount.get(uid) || uid);
+        }
+      }
+      if (mentionedBots.length > 0) {
+        const shuffleSeed = `${data.createAt || ""}:${data.senderStaffId || ""}:${userContent || ""}`;
+        const fnv1a = (s: string): number => {
+          let h = 2166136261;
+          for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+          }
+          return h >>> 0;
+        };
+        mentionedBots.sort((a, b) => fnv1a(`${shuffleSeed}:${a}`) - fnv1a(`${shuffleSeed}:${b}`));
+        const otherBots = mentionedBots.filter((label) => label !== selfLabel);
+        const mentionHint = `[DingTalk Mentioned Bots] current=${selfLabel}; all=[${mentionedBots.join(", ")}]; others=[${otherBots.join(", ")}]`;
+        finalContent = finalContent ? `${finalContent}\n\n${mentionHint}` : mentionHint;
+      }
+    }
+
     // ===== 构建卡片链接路由指令（对齐 Rust agent_support.rs build_link_routing_prompt）=====
     // 识别 interactiveCard / actionCard 消息中的 URL，根据 host 注入不同的 AI 指令：
     // - alidocs.dingtalk.com → 使用 dingtalk-workspace skill 读取（同时尝试 doc 和 AI table workflow）

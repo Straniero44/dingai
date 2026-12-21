@@ -848,13 +848,62 @@ export async function sendMediaToDingTalk(params: {
         }
       }
     }
-    const uploadResult = await uploadMediaToDingTalk(
-      resolvedMediaUrl,
-      mediaType,
-      oapiToken,
-      maxSize,
-      log,
-    );
+    let uploadPath = resolvedMediaUrl;
+    let tempAudioPath: string | null = null;
+    let voiceDurationMs = 5000;
+    if (mediaType === "voice") {
+      const _cp = await import("child_process");
+      const _os = await import("os");
+      const localAudioPath = toLocalPath(resolvedMediaUrl);
+      const ffprobeBin = _fs.existsSync("/opt/homebrew/bin/ffprobe") ? "/opt/homebrew/bin/ffprobe" : "ffprobe";
+      const ffmpegBin = _fs.existsSync("/opt/homebrew/bin/ffmpeg") ? "/opt/homebrew/bin/ffmpeg" : "ffmpeg";
+      try {
+        const durStr = _cp.execFileSync(
+          ffprobeBin,
+          ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", localAudioPath],
+          { encoding: "utf8", timeout: 10000 },
+        ).trim();
+        const durSec = parseFloat(durStr);
+        if (Number.isFinite(durSec) && durSec > 0) {
+          voiceDurationMs = Math.max(1000, Math.round(durSec * 1000));
+        }
+      } catch (e: any) {
+        log.warn?.(`ffprobe 获取音频时长失败，使用默认 5000ms: ${e?.message || e}`);
+      }
+      if (ext !== "ogg" && ext !== "amr" && _fs.existsSync(localAudioPath)) {
+        try {
+          tempAudioPath = _path.join(_os.tmpdir(), `dt-voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ogg`);
+          _cp.execFileSync(
+            ffmpegBin,
+            ["-y", "-i", localAudioPath, "-c:a", "libopus", "-ac", "1", "-ar", "24000", "-b:a", "32k", tempAudioPath],
+            { stdio: "ignore", timeout: 20000 },
+          );
+          if (_fs.existsSync(tempAudioPath) && _fs.statSync(tempAudioPath).size > 0) {
+            uploadPath = tempAudioPath;
+            log.info(`音频已转码为 OGG/Opus 以兼容钉钉语音条: ${tempAudioPath} (${voiceDurationMs}ms)`);
+          }
+        } catch (e: any) {
+          log.warn?.(`ffmpeg 转码 OGG 失败，回退原文件上传: ${e?.message || e}`);
+          tempAudioPath = null;
+        }
+      }
+    }
+    let uploadResult;
+    try {
+      uploadResult = await uploadMediaToDingTalk(
+        uploadPath,
+        mediaType,
+        oapiToken,
+        maxSize,
+        log,
+      );
+    } finally {
+      if (tempAudioPath) {
+        try {
+          _fs.unlinkSync(tempAudioPath);
+        } catch {}
+      }
+    }
     log.info("uploadMediaToDingTalk 返回结果:", uploadResult);
 
     if (!uploadResult) {
@@ -921,7 +970,18 @@ export async function sendMediaToDingTalk(params: {
       };
     }
 
-    // 对于音频、文件，发送真正的文件消息
+    // 对于音频，使用 sendAudioProactive 发送钉钉原生语音气泡（sampleAudio）
+    if (mediaType === "voice") {
+      const { sendAudioProactive } = await import("./media.ts");
+      await sendAudioProactive(config, targetParam, fileName, uploadResult.mediaId, log, voiceDurationMs);
+      return {
+        ok: true,
+        usedAICard: false,
+        processQueryKey: "audio-message-sent",
+      };
+    }
+
+    // 对于文件，发送真正的文件消息
     const fs = await import("fs");
     const stats = fs.statSync(mediaUrl);
     
