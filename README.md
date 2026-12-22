@@ -1,8 +1,8 @@
-# dingtalk-openclaw-connector（`dev` 分支）
+# dingtalk-openclaw-connector
 
-本分支维护 OpenClaw 钉钉通道插件的定制版本，基于上游 [`@dingtalk-real-ai/dingtalk-connector`](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.27` 构建（仓库内 `main` 分支保持与上游一致，便于后续同步）。
+本仓库维护 OpenClaw 钉钉通道插件的定制版本（默认 `main` 分支），基于上游 [`@dingtalk-real-ai/dingtalk-connector`](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.27` 构建。
 
-本分支重点改进了**多机器人群聊协作排序**、**原生语音条发送**、**空 AI Card 行为控制**以及**动态消息状态表情**，同时完整保留上游插件的所有核心功能。
+本版本重点改进了**多机器人群聊协作排序**、**原生语音条发送**、**空 AI Card 行为控制**以及**动态消息状态表情**，同时完整保留上游插件的所有核心功能。
 
 ---
 
@@ -19,11 +19,11 @@
 
 ---
 
-## 二、`dev` 分支相对原版 `v0.8.27` 的改动对比
+## 二、相对上游原版 `v0.8.27` 的改动对比
 
 除以下 4 项改动（共涉及 7 个源码与清单文件）外，其余实现均与上游 `v0.8.27` 保持一致：
 
-| 改动项 | 上游原版（`v0.8.27`）行为 | `dev` 分支行为 | 修改文件 |
+| 改动项 | 上游原版（`v0.8.27`）行为 | 本版本（`main`）行为 | 修改文件 |
 |--------|---------------------------|----------------|----------|
 | **1. 群聊多 Bot 伪随机排序** | 不注入被 `@` 的机器人顺序信息，多 Bot 同时被 `@` 时缺乏统一发言次序 | 群聊包含 `atUsers` 时注入 `[DingTalk Mentioned Bots]` 提示，并基于消息元数据做 FNV-1a 确定性伪随机排序：不同消息顺序随机，同一消息内所有被 `@` 机器人看到的顺序完全一致 | `src/core/message-handler.ts` |
 | **2. 原生语音气泡发送** | 音频类媒体统一走 `sendFileProactive`，以普通附件文件形式发出 | 自动调用 `ffprobe` 读取真实毫秒时长（失败回退 `5000ms`），非 `.ogg`/`.amr` 格式由 `ffmpeg` 转码为临时 `.ogg`（Opus、单声道、24kHz、32kbps，上传后自动清理），再经 `sendAudioProactive` 发送钉钉原生 `sampleAudio` 语音条 | `src/services/messaging.ts` |
@@ -81,9 +81,9 @@
 
 ### 2. 初始化与构建部署
 1. 若尚未接入钉钉机器人，先安装官方插件并完成机器人创建与凭证写入（支持交互式引导或在钉钉开放平台手动创建应用后填入凭证）。
-2. 拉取本仓库 `dev` 分支并在本地编译产物：
+2. 拉取本仓库并在本地编译产物：
    ```bash
-   git clone -b dev <你的仓库地址>
+   git clone <你的仓库地址>
    cd dingtalk-openclaw-connector
    npm install --ignore-scripts
    npm run build
@@ -97,7 +97,7 @@
 
 ### 3. 配置示例（`openclaw.json`）
 
-以下示例展示多账号配置、群聊排序所需的 `chatbotUserId`，以及本分支新增的开关项：
+以下示例展示多账号配置、群聊排序所需的 `chatbotUserId`，以及本版本新增的开关项：
 
 ```json5
 {
@@ -139,7 +139,7 @@
 ### 4. 使用注意事项
 - **群聊多 Bot 排序前提**：每个参与群聊的账号需在 `accounts.<id>` 下填好对应的 `chatbotUserId`，否则只能回退显示原始 ID。
 - **搭配显式 `message` 投递**：若你的工作流依赖 Agent 主动调用 `message` 工具回复，建议将 `emptyCardEnabled` 设为 `false`（仅靠消息动态表情观察进度），或设为 `true` 并自定义简短的 `emptyCardText`。
-- **同步上游更新**：建议保持 `main` 跟踪上游仓库，需要升级时先更新 `main`，再将 `dev` 变基或合并到新的 `main` 后重新执行 `npm run build`。
+- **同步上游更新**：需要跟进上游新版本时，添加上游远程源并拉取 `upstream/main` 后合并或变基到 `main`，再重新执行 `npm run build`。
 - **风险须知**：连接 AI Agent 与钉钉账号后，模型输出存在不确定性，建议仅在受控的个人或测试环境中使用，并谨慎授予文档、日程等写权限。
 
 ---
