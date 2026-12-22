@@ -512,7 +512,7 @@ export interface EmotionTracker {
 /**
  * 按单轮会话追踪用户消息上的文字表情标记：
  * - dynamicEnabled=false：原版固定 `🤔思考中`，结束时撤回。
- * - dynamicEnabled=true：初始 `🌙酝酿中`，随工具调用实时切换（生图 `📸私拍中` / 语音 `💋耳语中` / 接力 `💞换人中` / 发消息 `✉️落笔中` / 通用其他 `💗调情中`），结束时撤回当前标记。
+ * - dynamicEnabled=true：初始 `💖酝酿中`，随工具调用实时切换（生图 `📸私拍中` / 语音 `💋耳语中` / 接力 `💞换人中` / 发消息 `✉️落笔中` / 通用其他 `💗调情中`），结束时撤回当前标记。
  */
 export function createEmotionTracker(
   config: DingtalkConfig,
@@ -536,7 +536,7 @@ export function createEmotionTracker(
     start() {
       if (started || finished) return;
       started = true;
-      const initial = dynamicEnabled ? '🌙酝酿中' : '🤔思考中';
+      const initial = dynamicEnabled ? '💖酝酿中' : '🤔思考中';
       void enqueue(async () => {
         if (finished) return;
         currentEmotion = initial;
