@@ -1,4 +1,4 @@
-# dingtalk-openclaw-connector
+# dingai
 
 本仓库维护 OpenClaw 钉钉通道插件的定制版本（默认 `main` 分支），基于上游 [`@dingtalk-real-ai/dingtalk-connector`](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.27` 构建。
 
@@ -84,7 +84,7 @@
 2. 拉取本仓库并在本地编译产物：
    ```bash
    git clone <你的仓库地址>
-   cd dingtalk-openclaw-connector
+   cd dingai
    npm install --ignore-scripts
    npm run build
    ```
